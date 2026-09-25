@@ -1,4 +1,4 @@
-import type { SeriesSplineOptions } from 'highcharts'
+import type { Point, SeriesSplineOptions } from 'highcharts'
 import type { ServerDescription, ServerStats } from './api'
 
 import Highcharts from 'highcharts'
@@ -26,6 +26,7 @@ export function createSingleServerChart(
   element: HTMLElement | null,
   stats: Record<string, number>,
   dataLabel: string,
+  getNames?: (timestamp: string) => string[] | undefined,
 ) {
   const data = Object.entries(stats).map(([date, count]) => {
     return [Date.parse(date), count >= 0 ? count : null]
@@ -47,7 +48,23 @@ export function createSingleServerChart(
     title: undefined,
     xAxis: { type: 'datetime' },
     yAxis: { title: undefined, floor: 0, allowDecimals: false },
-    tooltip: { xDateFormat: '%[HM]' },
+    tooltip: {
+      xDateFormat: '%[HM]',
+      formatter(this: Point): string {
+        // 仅用于 getNames 查 KV：与后端 recentTimestamp 格式一致（UTC）  
+        const ts = new Date(this.x).toISOString().slice(0, 19) + 'Z'
+        const list = getNames?.(ts)
+
+        // 显示用 dateFormat：走 time.timezone，与 X 轴刻度一致（本地时区）  
+        let html = `<b>${this.series.chart.time.dateFormat('%H:%M', this.x)}</b><br/>`
+        html += `${this.series.name}: <b>${this.y}</b>`
+
+        if (list && list.length > 0) {
+          html += `<br/>玩家: ${list.join(', ')}`
+        }
+        return html
+      },
+    },
     time: { timezone: undefined },
     responsive: {
       rules: [

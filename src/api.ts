@@ -3,6 +3,12 @@ import { fetcher } from 'itty-fetcher'
 export type ServerIcons = Record<string, string>
 export type PlayerCountTimeSeries = Record<string, Record<string, number>>
 
+export type PlayerNamesTimeSeries = Record<string, Record<string, string[]>>  
+  
+export function fetchPlayerNames() {  
+  return client.get<PlayerNamesTimeSeries>('/servers/players')  
+}
+
 export interface ServerDescription {
   id: string
   name: string

@@ -14,6 +14,7 @@ const props = defineProps<{
   position: number
   server: ServerDescription
   stats: Record<string, number>
+  names: Record<string, string[]>
 }>()
 
 const favicon = computed(() => `${apiBaseUrl}/servers/${props.server.id}/icon`)
@@ -40,7 +41,7 @@ watch(
 )
 
 onMounted(() => {
-  chartInstance.value = createSingleServerChart(chart.value, props.stats, t('players'))
+  chartInstance.value = createSingleServerChart(chart.value, props.stats, t('players'), (ts) => props.names[ts],)
 })
 onUnmounted(() => {
   chartInstance.value?.destroy()
