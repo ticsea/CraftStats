@@ -7,6 +7,7 @@ import { handleScheduled } from './cron'
 import fallbackIcon from './icons/unknown.svg?raw'
 import {
   isValidIcon,
+  getPlayerNames,
   getRecentStats,
   getServers,
   getServerIcons,
@@ -31,6 +32,8 @@ router
   .get('/api/servers', async (_, env) => json(await getServers(env)))
   .get('/api/servers/stats', async (_, env) => json(await getServerStats(env)))
   .get('/api/servers/stats/recent', async (_, env) => json(await getRecentStats(env)))
+  .get('/api/servers/players', async (_, env) => json(await getPlayerNames(env)))
+  .get('/api/players', async (_, env) => json(await getPlayerNames(env)))
   .get('/api/servers/:id/icon', ({ params }, env) => handleIconRequest(env, params.id))
   .post('/api/servers', handleUpdateRequest)
   .all('*', () => error(404))

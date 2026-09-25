@@ -5,6 +5,8 @@ interface Env {
   RECENT_DELETE_AFTER_MIN: string
   GLOBAL_PING_INTERVAL: string
   GLOBAL_DELETE_AFTER_DAYS: string
+  RECORD_PLAYER_SAMPLES?: string
+  MAX_SAMPLE_PLAYERS?: string
   WEBHOOK_URL?: string
   SERVERS_EDIT_TOKEN?: string
   PING_ALIASES?: string
@@ -16,3 +18,4 @@ declare module '*.svg' {
   const svg: string
   export default svg
 }
+

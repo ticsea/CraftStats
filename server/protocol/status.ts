@@ -9,6 +9,7 @@ export interface StatusResult {
   players: {
     online: number
     max: number
+    sample?: { id: string; name: string }[]  // 
   }
   favicon?: string
 }

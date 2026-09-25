@@ -3,9 +3,22 @@ import type { ServerDescription } from './storage'
 
 import { status } from './protocol/status'
 
+interface PlayerSampleItem {
+  id?: string
+  uuid?: string
+  name?: string
+  name_clean?: string
+  name_raw?: string
+}
+
 interface ApiResponse {
   online: boolean
-  players: { online: number; max: number }
+  players: {
+    online: number
+    max: number
+    sample?: PlayerSampleItem[]
+    list?: PlayerSampleItem[]
+  }
   icon?: string
   favicon?: string
 }
@@ -56,5 +69,19 @@ async function fetchStatusFromUrl(url: string, host: string) {
     return undefined
   }
 
-  return { players: data.players, favicon: data.icon ?? data.favicon } as StatusResult
+  // 兼容不同 status endpoint (例如 mcstatus.io 返回的是 players.list，标准 SLP 返回的是 players.sample)
+  const rawList = data.players.sample ?? data.players.list
+  const sample = rawList?.map((p) => ({
+    id: p.id ?? p.uuid ?? '',
+    name: p.name_clean || p.name || p.name_raw || '',
+  }))
+
+  return {
+    players: {
+      online: data.players.online,
+      max: data.players.max,
+      sample,
+    },
+    favicon: data.icon ?? data.favicon,
+  } as StatusResult
 }

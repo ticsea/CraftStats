@@ -3,10 +3,12 @@ import type { ServerDescription, ServerStats } from './storage'
 import { ping } from './pinger'
 import {
   isValidIcon,
+  getPlayerNames,
   getRecentStats,
   getServers,
   getServerIcons,
   getServerStats,
+  putPlayerNames,
   putRecentStats,
   putServerIcons,
   putServerStats,
@@ -42,10 +44,14 @@ async function pingServers(env: Env, now: Date): Promise<void> {
 
   const shouldArchive = now.getUTCMinutes() % globalPingInterval === 0
   const playerCountByServerId: Record<string, number> = {}
+  const currentSampleNames: Record<string, string[]> = {}
   let iconsChanged = false
 
   const servers = await getServers(env)
   const serverIcons = await getServerIcons(env)
+
+  const recordPlayerSamples = env.RECORD_PLAYER_SAMPLES !== 'false'
+  const maxSamplePlayers = Number(env.MAX_SAMPLE_PLAYERS) || 20
 
   for (const server of servers) {
     try {
@@ -58,6 +64,19 @@ async function pingServers(env: Env, now: Date): Promise<void> {
 
       const favicon = result.favicon
       playerCountByServerId[server.id] = result.players.online
+
+
+      if (recordPlayerSamples && server.type === 'JAVA' && result.players.sample) {
+        // 清理 Minecraft 颜色代码（如 §6、§f 等），过滤空字符串，并限制上限
+        const cleanedNames = result.players.sample
+          .map((p) => p.name.replace(/§[0-9a-fk-or]/gi, '').trim())
+          .filter(Boolean)
+          .slice(0, maxSamplePlayers)
+
+        if (cleanedNames.length > 0) {
+          currentSampleNames[server.id] = cleanedNames
+        }
+      }
 
       if (shouldArchive && favicon && favicon !== serverIcons[server.id] && isValidIcon(favicon)) {
         serverIcons[server.id] = favicon
@@ -72,6 +91,9 @@ async function pingServers(env: Env, now: Date): Promise<void> {
   }
 
   await updateRecentStats(env, servers, playerCountByServerId, now)
+  if (recordPlayerSamples) {
+    await updateRecentPlayerNames(env, servers, currentSampleNames, now)
+  }
 
   if (shouldArchive) {
     await updateStats(env, servers, playerCountByServerId, now)
@@ -113,6 +135,48 @@ async function updateRecentStats(
   }
 
   await putRecentStats(env, recentStats)
+}
+
+async function updateRecentPlayerNames(
+  env: Env,
+  servers: ServerDescription[],
+  sampleNames: Record<string, string[]>,
+  now: Date,
+) {
+  const recentTimestamp = now.toISOString().slice(0, 19) + 'Z' // 和 updateRecentStats 保持一致格式
+  const deleteAfterMinutes = Number(env.RECENT_DELETE_AFTER_MIN) || 15
+  const deleteDate = subMinutes(now, deleteAfterMinutes).getTime()
+  const serverIds = new Set(servers.map((s) => s.id))
+  const recentPlayers = await getPlayerNames(env)
+
+  for (const server of servers) {
+    let records = recentPlayers[server.id] || {}
+
+     // 类型守卫：丢弃旧的扁平格式（如 [null] 脏数据）  
+    if (!records || typeof records !== 'object' || Array.isArray(records)) {  
+        records = {}  
+      }  
+    
+    // 过期清理旧数据
+    Object.keys(records)
+      .filter((date) => Date.parse(date) < deleteDate)
+      .forEach((date) => delete records[date])
+
+    if (sampleNames[server.id] && sampleNames[server.id].length > 0) {
+      records[recentTimestamp] = sampleNames[server.id]
+    }
+
+    recentPlayers[server.id] = records
+  }
+
+  // 清理已移除的服务器
+  for (const serverId of Object.keys(recentPlayers)) {
+    if (!serverIds.has(serverId)) {
+      delete recentPlayers[serverId]
+    }
+  }
+
+  await putPlayerNames(env, recentPlayers)
 }
 
 async function updateStats(

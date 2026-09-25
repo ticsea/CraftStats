@@ -1,5 +1,7 @@
 export type ServerIcons = Record<string, string>
 export type PlayerCountTimeSeries = Record<string, Record<string, number>>
+// 存储每个服务器对应每个时间戳采样的玩家名称列表: Record<serverId, Record<timestamp, string[]>>
+export type PlayerNamesTimeSeries = Record<string, Record<string, string[]>>
 
 export interface ServerDescription {
   id: string
@@ -51,4 +53,12 @@ export function putServerIcons(env: Env, icons: ServerIcons) {
 
 export function isValidIcon(icon: string) {
   return icon.startsWith('data:image/png;base64,') && icon.length <= 150_000
+}
+
+export async function getPlayerNames(env: Env): Promise<PlayerNamesTimeSeries> {  
+  return (await env.KV_SERVERS.get('servers_players', 'json')) ?? {}  
+}  
+  
+export function putPlayerNames(env: Env, names: PlayerNamesTimeSeries) {  
+  return env.KV_SERVERS.put('servers_players', JSON.stringify(names))  
 }
