@@ -4,11 +4,14 @@ import { ping } from './pinger'
 import {
   isValidIcon,
   getPlayerNames,
+  getPlayerNamesForDate,
   getRecentStats,
   getServers,
   getServerIcons,
   getServerStats,
+  purgePlayerNamesBefore,
   putPlayerNames,
+  putPlayerNamesForDate,
   putRecentStats,
   putServerIcons,
   putServerStats,
@@ -97,6 +100,12 @@ async function pingServers(env: Env, now: Date): Promise<void> {
 
   if (shouldArchive) {
     await updateStats(env, servers, playerCountByServerId, now)
+
+    // 历史玩家名与统计曲线同频归档（每 GLOBAL_PING_INTERVAL 分钟一次），
+    // 写入当天分片，使全局图表的历史 tooltip 也能展示玩家名
+    if (recordPlayerSamples) {
+      await archivePlayerNamesForDate(env, servers, currentSampleNames, now)
+    }
   }
 
   if (iconsChanged) {
@@ -178,6 +187,58 @@ async function updateRecentPlayerNames(
 
   await putPlayerNames(env, recentPlayers)
 }
+
+/**
+ * 将本次采样归档进当天的玩家名分片（UTC 日期）。
+ *
+ * 与 updateRecentPlayerNames 的区别：
+ * - recent key  保留 RECENT_DELETE_AFTER_MIN 分钟，供单服图表使用
+ * - 按天分片    保留 PLAYER_NAMES_DELETE_AFTER_DAYS 天，供全局图表历史 tooltip 使用
+ *
+ * 两者写入的时间戳格式一致（均为 cron 时刻，UTC 精确到秒），
+ * 因此前端可用同一套匹配逻辑查 recent 与历史数据。
+ */
+async function archivePlayerNamesForDate(
+  env: Env,
+  servers: ServerDescription[],
+  sampleNames: Record<string, string[]>,
+  now: Date,
+) {
+  const timestamp = now.toISOString().slice(0, 19) + 'Z'
+  const utcDate = now.toISOString().slice(0, 10) // 分片键必须用 UTC，避免时区错位
+  const deleteAfterDays = Number(env.PLAYER_NAMES_DELETE_AFTER_DAYS) || 30
+  const serverIds = new Set(servers.map((s) => s.id))
+
+  const shard = await getPlayerNamesForDate(env, utcDate)
+
+  for (const server of servers) {
+    const records = shard[server.id] || {}
+    const names = sampleNames[server.id]
+
+    if (names && names.length > 0) {
+      records[timestamp] = names
+    }
+
+    shard[server.id] = records
+  }
+
+  // 清理已移除的服务器，避免分片里残留已删除服务器的玩家名
+  for (const serverId of Object.keys(shard)) {
+    if (!serverIds.has(serverId)) {
+      delete shard[serverId]
+    }
+  }
+
+  await putPlayerNamesForDate(env, utcDate, shard)
+
+  // 顺带清理过期分片；cutoffDate 取保留期之前的当天（当天分片仍需保留）
+  const cutoffDate = subDays(now, deleteAfterDays).toISOString().slice(0, 10)
+
+  if (utcDate >= cutoffDate) {
+    await purgePlayerNamesBefore(env, cutoffDate)
+  }
+}
+
 
 async function updateStats(
   env: Env,

@@ -8,6 +8,7 @@ import fallbackIcon from './icons/unknown.svg?raw'
 import {
   isValidIcon,
   getPlayerNames,
+  getPlayerNamesInRange,
   getRecentStats,
   getServers,
   getServerIcons,
@@ -34,6 +35,7 @@ router
   .get('/api/servers/stats/recent', async (_, env) => json(await getRecentStats(env)))
   .get('/api/servers/players', async (_, env) => json(await getPlayerNames(env)))
   .get('/api/players', async (_, env) => json(await getPlayerNames(env)))
+  .get('/api/servers/players/history', handlePlayerNamesHistory)
   .get('/api/servers/:id/icon', ({ params }, env) => handleIconRequest(env, params.id))
   .post('/api/servers', handleUpdateRequest)
   .all('*', () => error(404))
@@ -156,3 +158,43 @@ function isValidServer(server: unknown): server is ServerDescription {
 
   return /^#[0-9a-f]{6}$/i.test(color) && (!website || /^https?:\/\/.+/i.test(website))
 }
+
+/**
+ * 按 UTC 日期范围查询历史玩家名分片。
+ *
+ * 查询参数：from / to 均为 YYYY-MM-DD（闭区间），缺省时以「今天」为基准回溯。
+ * 为避免响应体积失控，范围被强制钳制在 PLAYER_NAMES_MAX_RANGE_DAYS（默认 7 天）之内：
+ * 30 天的全量数据可达数 MB，超出部分直接不返回，前端表现为「更早的时间点无玩家名」。
+ */
+async function handlePlayerNamesHistory(request: Request, env: Env) {
+  const maxDays = Math.max(1, Number(env.PLAYER_NAMES_MAX_RANGE_DAYS) || 7)
+  const today = new Date().toISOString().slice(0, 10)
+  const url = new URL(request.url)
+
+  const requestedTo = readDateParam(url, 'to') ?? today
+  // 钳制：to 不晚于今天；from 不早于 to-(maxDays-1)
+  const safeTo = requestedTo > today ? today : requestedTo
+  const earliest = shiftDate(safeTo, -(maxDays - 1))
+  const requestedFrom = readDateParam(url, 'from') ?? earliest
+  const safeFrom = requestedFrom < earliest ? earliest : requestedFrom
+
+  if (safeFrom > safeTo) {
+    return json({})
+  }
+
+  return json(await getPlayerNamesInRange(env, safeFrom, safeTo))
+}
+
+/** 仅接受严格的 YYYY-MM-DD，避免任意字符串进入 KV key */
+function readDateParam(url: URL, key: string): string | undefined {
+  const value = url.searchParams.get(key)
+
+  return value && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : undefined
+}
+
+function shiftDate(date: string, days: number): string {
+  return new Date(Date.parse(`${date}T00:00:00.000Z`) + days * 86_400_000)
+    .toISOString()
+    .slice(0, 10)
+}
+
