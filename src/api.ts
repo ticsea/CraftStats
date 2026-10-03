@@ -9,6 +9,17 @@ export function fetchPlayerNames() {
   return client.get<PlayerNamesTimeSeries>('/servers/players')  
 }
 
+/**
+ * 按 UTC 日期范围（YYYY-MM-DD，闭区间）查询历史玩家名。
+ * 服务端会将范围钳制在 PLAYER_NAMES_MAX_RANGE_DAYS 之内，超出部分不返回。
+ */
+export function fetchPlayerNamesInRange(fromDate: string, toDate: string) {
+  // itty-fetcher 使用 query 而非 params 传递查询参数
+  return client.get<PlayerNamesTimeSeries>('/servers/players/history', {
+    query: { from: fromDate, to: toDate },
+  })
+}
+
 export interface ServerDescription {
   id: string
   name: string

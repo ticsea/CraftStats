@@ -79,7 +79,7 @@ function toggleServersChart() {
   <main v-else class="mb-4">
     <transition name="fade">
       <div v-if="enableServersChart" v-show="showServersChart">
-        <GlobalServerChart :servers />
+        <GlobalServerChart :servers :names="playerNames" />
       </div>
     </transition>
 
