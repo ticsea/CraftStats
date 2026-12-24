@@ -35,7 +35,9 @@ onMounted(async () => {
     servers.push(...sortServers(localServers, localStats))
     Object.assign(stats, localStats)
 
-    refreshTimer = setInterval(refreshStats, 60_000) // refresh every minute after initial load
+    // cron 每 5 分钟才产生一个新样本，60s 轮询有 4/5 次读到完全相同的数据；
+    // 间隔对齐到 5 分钟，KV 读次数直接降到 1/5
+    refreshTimer = setInterval(refreshStats, 300_000)
   } catch (e) {
     console.error(e)
     error.value = e
