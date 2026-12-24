@@ -1,5 +1,5 @@
 import type { IRequestStrict } from 'itty-router'
-import type { ServerDescription, ServerIcons } from './storage'
+import type { PlayerNamesTimeSeries, ServerDescription, ServerIcons } from './storage'
 
 import { toByteArray } from 'base64-js'
 import { Router, cors, error, json } from 'itty-router'
@@ -20,7 +20,23 @@ import {
 const { corsify, preflight } = cors({
   allowHeaders: ['Authorization', 'Content-Type'],
 })
-const router = Router<IRequestStrict, [Env]>()
+const router = Router<IRequestStrict, [Env, ExecutionContext]>()
+
+/**
+ * GET 端点的边缘缓存秒数。
+ *
+ * Worker 响应默认不会进入 Cloudflare 边缘缓存，必须显式使用 Cache API，
+ * 否则前端轮询会按「访客数 × 轮询次数」线性消耗 KV 读额度。
+ * recent 只给 60s：访客最多滞后 1 分钟，而数据本身是 5 分钟粒度。
+ */
+const CACHE_TTL = {
+  // 服务器列表平时不变，但后台保存后要尽快可见；Cache API 只能按 colo 删除，不做出无效化，折中 60s
+  servers: 60,
+  stats: 300,
+  recent: 60,
+  players: 60,
+  history: 3600,
+} as const
 
 router
   .all('*', preflight)
@@ -30,20 +46,32 @@ router
 
     return env.ASSETS.fetch(new Request(url, request))
   })
-  .get('/api/servers', async (_, env) => json(await getServers(env)))
-  .get('/api/servers/stats', async (_, env) => json(await getServerStats(env)))
-  .get('/api/servers/stats/recent', async (_, env) => json(await getRecentStats(env)))
-  .get('/api/servers/players', async (_, env) => json(await getPlayerNames(env)))
-  .get('/api/players', async (_, env) => json(await getPlayerNames(env)))
-  .get('/api/servers/players/history', handlePlayerNamesHistory)
+  .get('/api/servers', (request, env, ctx) =>
+    cachedJson(request, ctx, CACHE_TTL.servers, () => getServers(env)),
+  )
+  .get('/api/servers/stats', (request, env, ctx) =>
+    cachedJson(request, ctx, CACHE_TTL.stats, () => getServerStats(env)),
+  )
+  .get('/api/servers/stats/recent', (request, env, ctx) =>
+    cachedJson(request, ctx, CACHE_TTL.recent, () => getRecentStats(env)),
+  )
+  .get('/api/servers/players', (request, env, ctx) =>
+    cachedJson(request, ctx, CACHE_TTL.players, () => getPlayerNames(env)),
+  )
+  .get('/api/players', (request, env, ctx) =>
+    cachedJson(request, ctx, CACHE_TTL.players, () => getPlayerNames(env)),
+  )
+  .get('/api/servers/players/history', (request, env, ctx) =>
+    cachedJson(request, ctx, CACHE_TTL.history, () => getPlayerNamesHistory(request, env)),
+  )
   .get('/api/servers/:id/icon', ({ params }, env) => handleIconRequest(env, params.id))
   .post('/api/servers', handleUpdateRequest)
   .all('*', () => error(404))
 
 export default {
-  fetch(request: Request, env: Env): Promise<Response> {
+  fetch(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     return router
-      .fetch(request, env)
+      .fetch(request, env, ctx)
       .catch(async (e: Error) => {
         console.error(e)
 
@@ -70,6 +98,34 @@ export default {
     ctx.waitUntil(handleScheduled(controller.scheduledTime, env))
   },
 } satisfies ExportedHandler<Env>
+
+/**
+ * 带边缘缓存的 JSON 端点：命中直接返回，未命中才读 KV 并异步回写缓存。
+ *
+ * Cache API 返回的 Response 头部是不可变的，而 corsify 需要写头，
+ * 因此命中时必须复制一份再返回。
+ */
+async function cachedJson(
+  request: Request,
+  ctx: ExecutionContext,
+  ttl: number,
+  load: () => Promise<unknown>,
+): Promise<Response> {
+  const cache = caches.default
+  const key = new Request(new URL(request.url).toString(), { method: 'GET' })
+
+  const hit = await cache.match(key)
+
+  if (hit) {
+    return new Response(hit.body, hit)
+  }
+
+  const response = json(await load())
+  response.headers.set('Cache-Control', `public, max-age=${ttl}, s-maxage=${ttl}`)
+  ctx.waitUntil(cache.put(key, response.clone()))
+
+  return response
+}
 
 async function handleIconRequest(env: Env, serverId: string) {
   const icons = await getServerIcons(env)
@@ -166,7 +222,10 @@ function isValidServer(server: unknown): server is ServerDescription {
  * 为避免响应体积失控，范围被强制钳制在 PLAYER_NAMES_MAX_RANGE_DAYS（默认 7 天）之内：
  * 30 天的全量数据可达数 MB，超出部分直接不返回，前端表现为「更早的时间点无玩家名」。
  */
-async function handlePlayerNamesHistory(request: Request, env: Env) {
+async function getPlayerNamesHistory(
+  request: Request,
+  env: Env,
+): Promise<PlayerNamesTimeSeries> {
   const maxDays = Math.max(1, Number(env.PLAYER_NAMES_MAX_RANGE_DAYS) || 7)
   const today = new Date().toISOString().slice(0, 10)
   const url = new URL(request.url)
@@ -179,10 +238,10 @@ async function handlePlayerNamesHistory(request: Request, env: Env) {
   const safeFrom = requestedFrom < earliest ? earliest : requestedFrom
 
   if (safeFrom > safeTo) {
-    return json({})
+    return {}
   }
 
-  return json(await getPlayerNamesInRange(env, safeFrom, safeTo))
+  return getPlayerNamesInRange(env, safeFrom, safeTo)
 }
 
 /** 仅接受严格的 YYYY-MM-DD，避免任意字符串进入 KV key */
@@ -197,4 +256,3 @@ function shiftDate(date: string, days: number): string {
     .toISOString()
     .slice(0, 10)
 }
-
