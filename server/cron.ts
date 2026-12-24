@@ -155,6 +155,8 @@ async function updateRecentPlayerNames(
   const deleteDate = subMinutes(now, deleteAfterMinutes).getTime()
   const serverIds = new Set(servers.map((s) => s.id))
   const recentPlayers = await getPlayerNames(env)
+  // 写入前快照：内容没变就不写，避免「全员未采到样本」时也每天白写 288 次
+  const snapshot = JSON.stringify(recentPlayers)
 
   for (const server of servers) {
     let records = recentPlayers[server.id] || {}
@@ -181,6 +183,10 @@ async function updateRecentPlayerNames(
     if (!serverIds.has(serverId)) {
       delete recentPlayers[serverId]
     }
+  }
+
+  if (JSON.stringify(recentPlayers) === snapshot) {
+    return
   }
 
   await putPlayerNames(env, recentPlayers)
@@ -232,7 +238,8 @@ async function archivePlayerNamesForDate(
   // 顺带清理过期分片；cutoffDate 取保留期之前的当天（当天分片仍需保留）
   const cutoffDate = subDays(now, deleteAfterDays).toISOString().slice(0, 10)
 
-  if (utcDate >= cutoffDate) {
+  // 清理是日粒度工作：原来每个归档轮次都 list 一次（96 次/日），改为每小时整点一次（24 次/日）
+  if (now.getUTCMinutes() === 0) {
     await purgePlayerNamesBefore(env, cutoffDate)
   }
 }
