@@ -1,8 +1,10 @@
 import type { ServerDescription, ServerStats } from './storage'
 
 import { ping } from './pinger'
+import { fetchMapPlayerNames } from './map'
 import {
   isValidIcon,
+  getMapAuth,
   getPlayerNames,
   getPlayerNamesForDate,
   getRecentStats,
@@ -97,6 +99,7 @@ async function pingServers(env: Env, now: Date): Promise<void> {
 
   await updateRecentStats(env, servers, playerCountByServerId, now)
   if (recordPlayerSamples) {
+    await fillNamesFromMaps(env, servers, currentSampleNames, maxSamplePlayers)
     await updateRecentPlayerNames(env, servers, currentSampleNames, now)
   }
 
@@ -107,6 +110,40 @@ async function pingServers(env: Env, now: Date): Promise<void> {
     // 写入当天分片，使全局图表的历史 tooltip 也能展示玩家名
     if (recordPlayerSamples) {
       await archivePlayerNamesForDate(env, servers, currentSampleNames, now)
+    }
+  }
+}
+
+/**
+ * SLP 的 players.sample 是可选字段，很多服务器会隐藏它；此时回退到用户配置的网页地图。
+ *
+ * 只补「名字」：玩家数始终以 SLP 为准，地图的在线数包含隐身/跨世界/缓存滞后，语义不同。
+ * 失败只降级为本轮无名字，不写空数组，避免把「没采到」伪装成「没人在线」。
+ */
+async function fillNamesFromMaps(
+  env: Env,
+  servers: ServerDescription[],
+  namesByServer: Record<string, string[]>,
+  maxPlayers: number,
+) {
+  for (const server of servers) {
+    if (!server.map?.url || namesByServer[server.id]?.length) {
+      continue
+    }
+
+    try {
+      const auth = await getMapAuth(env, server.id)
+      const { names, rejected } = await fetchMapPlayerNames(server.map.url, auth, maxPlayers)
+
+      if (names.length > 0) {
+        namesByServer[server.id] = names
+      } else if (rejected > 0) {
+        console.warn(
+          `Map parser found no valid player name for ${server.address} (${rejected} rejected rows)`,
+        )
+      }
+    } catch (e) {
+      console.warn(`Unable to read map players for ${server.address}: ${e}`)
     }
   }
 }
