@@ -1,11 +1,17 @@
 import type { IRequestStrict } from 'itty-router'
-import type { PlayerNamesTimeSeries, ServerDescription, ServerIcons } from './storage'
+import type {
+  MapAuth,
+  PlayerNamesTimeSeries,
+  ServerDescription,
+  ServerIcons,
+} from './storage'
 
 import { toByteArray } from 'base64-js'
 import { Router, cors, error, json } from 'itty-router'
 import { handleScheduled } from './cron'
 import fallbackIcon from './icons/unknown.svg?raw'
 import {
+  deleteMapAuth,
   deleteServerIcon,
   getPlayerNames,
   getPlayerNamesInRange,
@@ -15,6 +21,7 @@ import {
   getServerStats,
   isValidIcon,
   listServerIconIds,
+  putMapAuth,
   putServerIcon,
   putServers,
 } from './storage'
@@ -181,7 +188,11 @@ async function handleUpdateRequest(request: Request, env: Env) {
     return error(403, 'invalid_token')
   }
 
-  const data = await request.json<{ servers: ServerDescription[]; icons?: ServerIcons }>()
+  const data = await request.json<{
+    servers: ServerDescription[]
+    icons?: ServerIcons
+    mapAuth?: Record<string, MapAuth>
+  }>()
 
   if (!isValidServersRequest(data)) {
     return error(400, 'invalid_data')
@@ -192,9 +203,17 @@ async function handleUpdateRequest(request: Request, env: Env) {
   const submittedIcons = Object.entries(data.icons ?? {}).filter(([id]) => keep.has(id))
   const staleIconIds = (await listServerIconIds(env)).filter((id) => !keep.has(id))
 
+  // 地图凭据是只写字段：没提交就保持原值，只有服务器被删除或地图被清空时才删
+  const submittedAuth = Object.entries(data.mapAuth ?? {}).filter(([id]) => keep.has(id))
+  const clearedAuth = data.servers
+    .filter((server) => !server.map?.url)
+    .map((server) => server.id)
+
   await Promise.all([
     ...submittedIcons.map(([id, icon]) => putServerIcon(env, id, icon)),
     ...staleIconIds.map((id) => deleteServerIcon(env, id)),
+    ...submittedAuth.map(([id, auth]) => putMapAuth(env, id, auth)),
+    ...new Set([...staleIconIds, ...clearedAuth]).values().map((id) => deleteMapAuth(env, id)),
   ])
 
   await putServers(env, data.servers)
@@ -202,7 +221,11 @@ async function handleUpdateRequest(request: Request, env: Env) {
   return json({ status: 'success' })
 }
 
-function isValidServersRequest(data: { servers: unknown; icons?: unknown }) {
+function isValidServersRequest(data: {
+  servers: unknown
+  icons?: unknown
+  mapAuth?: unknown
+}) {
   if (!data || !Array.isArray(data.servers)) {
     return false
   }
@@ -213,15 +236,37 @@ function isValidServersRequest(data: { servers: unknown; icons?: unknown }) {
     return false
   }
 
-  if (!data.icons) {
-    return true
+  // icons 与 mapAuth 都是可选的，各自独立校验：缺省其一不能跳过另一个的校验
+  if (data.icons !== undefined) {
+    if (typeof data.icons !== 'object' || data.icons === null || Array.isArray(data.icons)) {
+      return false
+    }
+
+    if (!Object.values(data.icons).every((icon) => typeof icon === 'string' && isValidIcon(icon))) {
+      return false
+    }
   }
 
-  if (typeof data.icons !== 'object' || Array.isArray(data.icons)) {
-    return false
+  if (data.mapAuth !== undefined) {
+    if (typeof data.mapAuth !== 'object' || data.mapAuth === null || Array.isArray(data.mapAuth)) {
+      return false
+    }
+
+    if (
+      !Object.entries(data.mapAuth).every(
+        ([id, auth]) =>
+          ids.has(id) &&
+          !!auth &&
+          typeof auth === 'object' &&
+          typeof (auth as MapAuth).user === 'string' &&
+          typeof (auth as MapAuth).pass === 'string',
+      )
+    ) {
+      return false
+    }
   }
 
-  return Object.values(data.icons).every((icon) => typeof icon === 'string' && isValidIcon(icon))
+  return true
 }
 
 function isValidServer(server: unknown): server is ServerDescription {
@@ -229,13 +274,41 @@ function isValidServer(server: unknown): server is ServerDescription {
     return false
   }
 
-  const { id, name, address, color, type, website } = server as ServerDescription
+  const { id, name, address, color, type, website, map } = server as ServerDescription
 
   if (!id || !name || !address || (type !== 'JAVA' && type !== 'BEDROCK')) {
     return false
   }
 
+  if (map !== undefined && !isValidMap(map)) {
+    return false
+  }
+
   return /^#[0-9a-f]{6}$/i.test(color) && (!website || /^https?:\/\/.+/i.test(website))
+}
+
+/** 本机与私网网段，避免地图 URL 在 token 泄漏后变成 SSRF 跳板 */
+const PRIVATE_HOST =
+  /^(localhost|127\.|0\.0\.0\.0$|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|\[?::1\]?)/i
+
+function isValidMap(map: unknown): boolean {
+  if (!map || typeof map !== 'object' || Array.isArray(map)) {
+    return false
+  }
+
+  const { url } = map as { url?: unknown }
+
+  if (typeof url !== 'string' || url.length === 0) {
+    return false
+  }
+
+  try {
+    const parsed = new URL(url)
+
+    return parsed.protocol === 'https:' && !PRIVATE_HOST.test(parsed.hostname)
+  } catch {
+    return false
+  }
 }
 
 /**
