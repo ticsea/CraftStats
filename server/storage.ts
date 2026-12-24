@@ -3,6 +3,17 @@ export type PlayerCountTimeSeries = Record<string, Record<string, number>>
 // 存储每个服务器对应每个时间戳采样的玩家名称列表: Record<serverId, Record<timestamp, string[]>>
 export type PlayerNamesTimeSeries = Record<string, Record<string, string[]>>
 
+/** 网页地图地址；只放在公开的服务器描述里，不含任何凭据 */
+export interface ServerMap {
+  url: string
+}
+
+/** 网页地图 Basic Auth 凭据；只存独立私有键，绝不能进入 /api/servers 的响应 */
+export interface MapAuth {
+  user: string
+  pass: string
+}
+
 export interface ServerDescription {
   id: string
   name: string
@@ -11,6 +22,7 @@ export interface ServerDescription {
   color: string
   version?: string
   website?: string
+  map?: ServerMap
 }
 
 export interface ServerStats {
@@ -67,6 +79,39 @@ export async function listServerIconIds(env: Env): Promise<string[]> {
   } while (cursor)
 
   return ids
+}
+
+// ---------------------------------------------------------------------------
+// 网页地图凭据：一键一服，明文存在独立私有键里
+//
+// 不能放进 ServerDescription：整个 servers 数组会通过 /api/servers 公开返回。
+// 放 KV 而不是 Worker Secret，是因为地图密码会轮换，改完不该需要重新部署。
+// ---------------------------------------------------------------------------
+
+const MAP_AUTH_PREFIX = 'map_auth:'
+
+export async function getMapAuth(env: Env, serverId: string): Promise<MapAuth | undefined> {
+  const raw = await env.KV_SERVERS.get(MAP_AUTH_PREFIX + serverId)
+
+  if (!raw) {
+    return undefined
+  }
+
+  try {
+    const parsed = JSON.parse(raw) as MapAuth
+
+    return typeof parsed?.user === 'string' && typeof parsed?.pass === 'string' ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function putMapAuth(env: Env, serverId: string, auth: MapAuth) {
+  return env.KV_SERVERS.put(MAP_AUTH_PREFIX + serverId, JSON.stringify(auth))
+}
+
+export function deleteMapAuth(env: Env, serverId: string) {
+  return env.KV_SERVERS.delete(MAP_AUTH_PREFIX + serverId)
 }
 
 export function putServers(env: Env, servers: ServerDescription[]) {
