@@ -3,8 +3,12 @@ import type { MapAuth } from './storage'
 /** Minecraft 玩家名规则；解析出的文本必须先过这一关，避免页面改版把整段 HTML 塞进 KV */
 const MC_NAME = /^[A-Za-z0-9_]{3,16}$/
 
-/** 页面上被判定为「离线」的状态点 class 关键字 */
-const OFFLINE_CLASS = /(off|hide|inactive|gray|grey)/
+/**
+ * 在线态的唯一判据：.dot 默认是灰点 #3c4451（离线/历史），只有 .dot.on 才是绿点（在线）。
+ * 不要反过来「排除 off/gray」——这个页面里每一行都是裸 class="dot"，反向判定会把整张
+ * 历史榜单当成在线名单。
+ */
+const ONLINE_CLASS = 'on'
 
 /** 地图请求超时：cron 每 5 分钟一轮，不能让一张慢图拖垮整轮 */
 const MAP_TIMEOUT_MS = 5000
@@ -20,8 +24,9 @@ export interface MapPlayersResult {
  *
  * 页面形态约定（服务端直出 HTML）：
  * - 每个玩家一行 <tr>，表头用 <th>，因此只有玩家行的 <td> 计数 > 0
- * - 第一个单元格 = 状态点 <span class="dot"> + 玩家名，其余单元格是统计列，忽略
- * - 状态点带 off/gray 之类的修饰 class 时视为离线，不计入
+ * - 第一个单元格 = 状态点 <span class="dot[ on]"> + 玩家名，其余单元格是统计列，忽略
+ * - 只有状态点带 on 的独立 class token 才算在线；页面上的榜单单是历史玩家全量列表，
+ *   不带 on 的行一律不计入
  *
  * 失败一律抛错，由调用方降级为「本轮无名字」，不影响玩家数曲线。
  */
@@ -90,7 +95,8 @@ export async function fetchMapPlayerNames(
         }
 
         const className = (el.getAttribute('class') ?? '').toLowerCase()
-        current.online = !OFFLINE_CLASS.test(className)
+        // 按空白切成 token 再比较，避免 dot online / dot nonstop 之类子串误命中
+        current.online = className.split(/\s+/).includes(ONLINE_CLASS)
       },
     })
     .transform(response)
@@ -100,7 +106,8 @@ export async function fetchMapPlayerNames(
   let rejected = 0
 
   for (const row of rows) {
-    if (row.cells === 0 || row.online === false) {
+    // 只收「确认在线」的行：既排除 on 缺失（历史榜单行），也排除没有状态点的其它表格
+    if (row.cells === 0 || row.online !== true) {
       continue
     }
 
