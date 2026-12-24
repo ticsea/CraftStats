@@ -6,14 +6,16 @@ import { Router, cors, error, json } from 'itty-router'
 import { handleScheduled } from './cron'
 import fallbackIcon from './icons/unknown.svg?raw'
 import {
-  isValidIcon,
+  deleteServerIcon,
   getPlayerNames,
   getPlayerNamesInRange,
   getRecentStats,
   getServers,
-  getServerIcons,
+  getServerIcon,
   getServerStats,
-  putServerIcons,
+  isValidIcon,
+  listServerIconIds,
+  putServerIcon,
   putServers,
 } from './storage'
 
@@ -64,7 +66,9 @@ router
   .get('/api/servers/players/history', (request, env, ctx) =>
     cachedJson(request, ctx, CACHE_TTL.history, () => getPlayerNamesHistory(request, env)),
   )
-  .get('/api/servers/:id/icon', ({ params }, env) => handleIconRequest(env, params.id))
+  .get('/api/servers/:id/icon', (request, env, ctx) =>
+    handleIconRequest(request, env, ctx, request.params.id),
+  )
   .post('/api/servers', handleUpdateRequest)
   .all('*', () => error(404))
 
@@ -127,27 +131,46 @@ async function cachedJson(
   return response
 }
 
-async function handleIconRequest(env: Env, serverId: string) {
-  const icons = await getServerIcons(env)
-  const base64Icon = icons[serverId]
+async function handleIconRequest(
+  request: Request,
+  env: Env,
+  ctx: ExecutionContext,
+  serverId: string,
+) {
+  const cache = caches.default
+  const key = new Request(new URL(request.url).toString(), { method: 'GET' })
+
+  const hit = await cache.match(key)
+
+  if (hit) {
+    return new Response(hit.body, hit)
+  }
+
+  // 一键一图：只读这一个服务器的图标，不再读整包 icons
+  const base64Icon = await getServerIcon(env, serverId)
+
+  let response: Response
 
   if (!base64Icon) {
-    return new Response(fallbackIcon, {
+    response = new Response(fallbackIcon, {
       headers: {
         'Content-Type': 'image/svg+xml',
         'Cache-Control': 'public, max-age=900', // 15 min
       },
     })
+  } else {
+    // Remove 'data:image/png;base64,' from icon
+    const prefixIndex = base64Icon.indexOf(',')
+    response = new Response(toByteArray(base64Icon.substring(prefixIndex + 1)), {
+      headers: {
+        'Content-Type': 'image/png',
+        'Cache-Control': 'public, max-age=86400, stale-while-revalidate=604800', // 1 day (revalidate 1 week)
+      },
+    })
   }
 
-  // Remove 'data:image/png;base64,' from icon
-  const prefixIndex = base64Icon.indexOf(',')
-  return new Response(toByteArray(base64Icon.substring(prefixIndex + 1)), {
-    headers: {
-      'Content-Type': 'image/png',
-      'Cache-Control': 'public, max-age=86400, stale-while-revalidate=604800', // 1 day (revalidate 1 week)
-    },
-  })
+  ctx.waitUntil(cache.put(key, response.clone()))
+  return response
 }
 
 async function handleUpdateRequest(request: Request, env: Env) {
@@ -164,17 +187,17 @@ async function handleUpdateRequest(request: Request, env: Env) {
     return error(400, 'invalid_data')
   }
 
-  const icons = { ...(await getServerIcons(env)), ...data.icons }
+  // 图标一键一图：只写本次提交且仍存在的服务器图标，并删除已移除服务器的图标键
+  const keep = new Set(data.servers.map((server) => server.id))
+  const submittedIcons = Object.entries(data.icons ?? {}).filter(([id]) => keep.has(id))
+  const staleIconIds = (await listServerIconIds(env)).filter((id) => !keep.has(id))
 
-  // Purge icons for servers that no longer exist
-  for (const id of Object.keys(icons)) {
-    if (!data.servers.some((server) => id === server.id)) {
-      delete icons[id]
-    }
-  }
+  await Promise.all([
+    ...submittedIcons.map(([id, icon]) => putServerIcon(env, id, icon)),
+    ...staleIconIds.map((id) => deleteServerIcon(env, id)),
+  ])
 
   await putServers(env, data.servers)
-  await putServerIcons(env, icons)
 
   return json({ status: 'success' })
 }

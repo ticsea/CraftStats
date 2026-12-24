@@ -31,8 +31,42 @@ export async function getRecentStats(env: Env): Promise<PlayerCountTimeSeries> {
   return (await env.KV_SERVERS.get('servers_recent_stats', 'json')) ?? {}
 }
 
-export async function getServerIcons(env: Env): Promise<ServerIcons> {
-  return (await env.KV_SERVERS.get('servers_icons', 'json')) ?? {}
+// ---------------------------------------------------------------------------
+// 图标：一键一图，不再把所有 base64 图标塞进同一个 value
+//
+// 单键方案的代价是「每轮 cron + 每次图标请求都要读完整 icons blob」：
+// 10 服 × 150KB 上限 ≈ 1.5MB，读次数随访问量线性放大，还逼近 25MB 单键上限。
+// 拆成 icon:<serverId> 后，图标请求只读一张图，且可被边缘缓存完全挡住。
+// ---------------------------------------------------------------------------
+
+const ICON_PREFIX = 'icon:'
+
+export async function getServerIcon(env: Env, serverId: string): Promise<string | undefined> {
+  return (await env.KV_SERVERS.get(ICON_PREFIX + serverId)) ?? undefined
+}
+
+export function putServerIcon(env: Env, serverId: string, icon: string) {
+  return env.KV_SERVERS.put(ICON_PREFIX + serverId, icon)
+}
+
+export function deleteServerIcon(env: Env, serverId: string) {
+  return env.KV_SERVERS.delete(ICON_PREFIX + serverId)
+}
+
+/** 列出所有已存图标的 serverId，仅用于保存服务器列表时清理已删除服务器的图标 */
+export async function listServerIconIds(env: Env): Promise<string[]> {
+  const ids: string[] = []
+  let cursor: string | undefined
+
+  do {
+    const page = await env.KV_SERVERS.list({ prefix: ICON_PREFIX, cursor })
+    for (const key of page.keys) {
+      ids.push(key.name.slice(ICON_PREFIX.length))
+    }
+    cursor = page.list_complete ? undefined : page.cursor
+  } while (cursor)
+
+  return ids
 }
 
 export function putServers(env: Env, servers: ServerDescription[]) {
@@ -45,10 +79,6 @@ export function putServerStats(env: Env, stats: ServerStats[]) {
 
 export function putRecentStats(env: Env, data: PlayerCountTimeSeries) {
   return env.KV_SERVERS.put('servers_recent_stats', JSON.stringify(data))
-}
-
-export function putServerIcons(env: Env, icons: ServerIcons) {
-  return env.KV_SERVERS.put('servers_icons', JSON.stringify(icons))
 }
 
 export function isValidIcon(icon: string) {

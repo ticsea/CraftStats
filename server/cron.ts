@@ -7,13 +7,13 @@ import {
   getPlayerNamesForDate,
   getRecentStats,
   getServers,
-  getServerIcons,
+  getServerIcon,
   getServerStats,
   purgePlayerNamesBefore,
   putPlayerNames,
   putPlayerNamesForDate,
   putRecentStats,
-  putServerIcons,
+  putServerIcon,
   putServerStats,
 } from './storage'
 import { subDays, subMinutes } from './utils/dates'
@@ -48,10 +48,8 @@ async function pingServers(env: Env, now: Date): Promise<void> {
   const shouldArchive = now.getUTCMinutes() % globalPingInterval === 0
   const playerCountByServerId: Record<string, number> = {}
   const currentSampleNames: Record<string, string[]> = {}
-  let iconsChanged = false
 
   const servers = await getServers(env)
-  const serverIcons = await getServerIcons(env)
 
   const recordPlayerSamples = env.RECORD_PLAYER_SAMPLES !== 'false'
   const maxSamplePlayers = Number(env.MAX_SAMPLE_PLAYERS) || 20
@@ -81,11 +79,15 @@ async function pingServers(env: Env, now: Date): Promise<void> {
         }
       }
 
-      if (shouldArchive && favicon && favicon !== serverIcons[server.id] && isValidIcon(favicon)) {
-        serverIcons[server.id] = favicon
-        iconsChanged = true
+      // 图标只在归档轮次检查，且只读该服务器自己的那一个键：
+      // 命中变化才写，避免每轮都读/写整包图标
+      if (shouldArchive && favicon && isValidIcon(favicon)) {
+        const currentIcon = await getServerIcon(env, server.id)
 
-        console.log(`Updated icon for ${server.address}`)
+        if (currentIcon !== favicon) {
+          await putServerIcon(env, server.id, favicon)
+          console.log(`Updated icon for ${server.address}`)
+        }
       }
     } catch (e) {
       playerCountByServerId[server.id] = -1
@@ -106,10 +108,6 @@ async function pingServers(env: Env, now: Date): Promise<void> {
     if (recordPlayerSamples) {
       await archivePlayerNamesForDate(env, servers, currentSampleNames, now)
     }
-  }
-
-  if (iconsChanged) {
-    await putServerIcons(env, serverIcons)
   }
 }
 
