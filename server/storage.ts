@@ -153,9 +153,12 @@ export async function getPlayerNamesInRange(
 ): Promise<PlayerNamesTimeSeries> {
   const merged: PlayerNamesTimeSeries = {}
 
-  for (const date of eachUtcDate(fromDate, toDate)) {
-    const shard = await getPlayerNamesForDate(env, date)
+  // 分片互不重叠，读取可并行：串行 7 次最多吃掉 7 倍的边缘往返延迟
+  const shards = await Promise.all(
+    eachUtcDate(fromDate, toDate).map((date) => getPlayerNamesForDate(env, date)),
+  )
 
+  for (const shard of shards) {
     for (const [serverId, records] of Object.entries(shard)) {
       merged[serverId] = { ...merged[serverId], ...records }
     }
