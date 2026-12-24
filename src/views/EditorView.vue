@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { ServerDescription } from '@/api'
+import type { MapAuth, ServerDescription } from '@/api'
 
 import { onMounted, reactive, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -17,6 +17,8 @@ const error = ref<unknown>()
 const saveError = ref<string>()
 const servers = reactive<ServerDescription[]>([])
 const pendingIcons = reactive<Record<string, string>>({})
+// 地图凭据是只写字段：后端只保存不返回，因此每次要改都得在这里重新填
+const pendingMapAuth = reactive<Record<string, MapAuth>>({})
 const iconRefresh = ref(Date.now())
 
 onMounted(async () => {
@@ -55,6 +57,23 @@ function deleteServer(server: ServerDescription) {
   }
 
   delete pendingIcons[server.id]
+  delete pendingMapAuth[server.id]
+}
+
+/**
+ * 只提交「用户名 + 密码都填写」的凭据，未填写的服务器保持后端原值。
+ * 必须两者齐全：只填一项就提交会把另一半覆盖成空串，等于静默改坏已有凭据。
+ */
+function submittedMapAuth(): Record<string, MapAuth> {
+  const payload: Record<string, MapAuth> = {}
+
+  for (const [id, auth] of Object.entries(pendingMapAuth)) {
+    if (auth?.user && auth.pass) {
+      payload[id] = auth
+    }
+  }
+
+  return payload
 }
 
 async function save() {
@@ -67,9 +86,10 @@ async function save() {
   saving.value = true
 
   try {
-    await saveServers(token.value, servers, pendingIcons)
+    await saveServers(token.value, servers, pendingIcons, submittedMapAuth())
 
     Object.keys(pendingIcons).forEach((key) => delete pendingIcons[key])
+    Object.keys(pendingMapAuth).forEach((key) => delete pendingMapAuth[key])
     iconRefresh.value = Date.now()
 
     saveSuccess.value = true
@@ -97,6 +117,7 @@ async function save() {
         <EditorServer
           v-model="servers[index]!"
           v-model:icon="pendingIcons[server.id]"
+          v-model:map-auth="pendingMapAuth[server.id]"
           :icon-refresh="iconRefresh"
           @delete="deleteServer"
         />

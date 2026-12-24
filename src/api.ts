@@ -20,6 +20,17 @@ export function fetchPlayerNamesInRange(fromDate: string, toDate: string) {
   })
 }
 
+/** 网页地图地址；只在这里出现，任何凭据都不随服务器列表返回 */
+export interface ServerMap {
+  url: string
+}
+
+/** 网页地图 Basic Auth 凭据，仅提交给后端，永远不会被读回 */
+export interface MapAuth {
+  user: string
+  pass: string
+}
+
 export interface ServerDescription {
   id: string
   name: string
@@ -28,6 +39,7 @@ export interface ServerDescription {
   color: string
   version?: string
   website?: string
+  map?: ServerMap
 }
 
 export interface ServerStats {
@@ -52,8 +64,13 @@ export function fetchRecentStats() {
   return client.get<PlayerCountTimeSeries>('/servers/stats/recent')
 }
 
-export function saveServers(token: string, servers: ServerDescription[], icons: ServerIcons) {
-  const params = { servers, icons }
+export function saveServers(
+  token: string,
+  servers: ServerDescription[],
+  icons: ServerIcons,
+  mapAuth: Record<string, MapAuth>,
+) {
+  const params = { servers, icons, mapAuth }
 
   return client.post<unknown, Record<string, string>>('/servers', params, {
     headers: { Authorization: `Bearer ${token}` },
